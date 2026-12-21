@@ -1,9 +1,9 @@
 /*!
- * Guardian Retirement Engine v1.0.0
+ * Guardian Retirement Engine v1.0.2
  * Deterministic + Monte Carlo retirement model and Guardian-branded report renderer.
  * Usage in a page:
  *   <div id="guardian-report"></div>
- *   <script src="https://cdn.jsdelivr.net/gh/OWNER/REPO@v1.0.0/guardian-retirement-engine.js"></script>
+ *   <script src="https://cdn.jsdelivr.net/gh/OWNER/REPO@v1.0.2/guardian-retirement-engine.js"></script>
  *   <script>GuardianRetirement.render(INPUTS, "guardian-report");</script>
  * Usage in Node: const G = require("./guardian-retirement-engine.js"); G.compute(INPUTS);
  * All projected figures are in valuation-year (today's) dollars. Federal income tax only.
@@ -11,7 +11,7 @@
 (function (root) {
   "use strict";
 
-  var VERSION = "1.0.0";
+  var VERSION = "1.0.2";
 
   // ---------- Default assumptions (overridable via inputs.assumptions) ----------
   var DEFAULTS = {
@@ -63,6 +63,13 @@
   function maxMatchPct(tiers) { return tiers && tiers.length ? tiers[tiers.length - 1].upTo : 0; }
   function percentile(sorted, p) { if (!sorted.length) return 0; var i = (sorted.length - 1) * p, lo = Math.floor(i), hi = Math.ceil(i); return sorted[lo] + (sorted[hi] - sorted[lo]) * (i - lo); }
 
+  function findPerson(I, name) {
+    if (!name) return I.people[0];
+    var n = String(name).toLowerCase().trim();
+    return I.people.find(function (p) { return String(p.name).toLowerCase() === n; }) ||
+      I.people.find(function (p) { var a = String(p.name).toLowerCase().split(" ")[0], b = n.split(" ")[0]; return a === b; }) || I.people[0];
+  }
+
   // ---------- Input normalization and validation ----------
   function prepare(raw) {
     var I = clone(raw), errors = [], warnings = [];
@@ -93,7 +100,10 @@
       if (p.socialSecurity.monthly > 0 && !p.socialSecurity.start) errors.push(p.name + " needs socialSecurity.start (YYYY-MM).");
     });
     (I.accounts || []).forEach(function (a) {
-      ["usEquity", "intlEquity", "bonds", "cash"].forEach(function (c) { a[c] = +a[c] || 0; });
+      // Accept holdings either directly on the account or grouped under "holdings" / "allocation"
+      var h = a.holdings || a.allocation || {};
+      ["usEquity", "intlEquity", "bonds", "cash"].forEach(function (c) { a[c] = +(a[c] != null ? a[c] : h[c]) || 0; });
+      if (a.type) a.type = String(a.type).toLowerCase();
       a.total = a.usEquity + a.intlEquity + a.bonds + a.cash;
       if (a.balance != null && Math.abs(a.balance - a.total) > 1) errors.push(a.name + ": holdings ($" + Math.round(a.total) + ") do not equal the account balance ($" + Math.round(a.balance) + ").");
       if (["taxable", "traditional", "roth", "hsa"].indexOf(a.type) < 0) errors.push(a.name + ": type must be taxable, traditional, roth or hsa.");
@@ -167,7 +177,7 @@
       });
       // contributions
       I.contributions.forEach(function (c) {
-        var owner = I.people.find(function (p) { return p.name === c.owner; }) || I.people[0];
+        var owner = findPerson(I, c.owner);
         var acctType = c.accountType || "taxable";
         if (c.employeePct != null) {
           var pct = c.employeePct;
@@ -184,7 +194,7 @@
       });
       if (has("ira") && I.options.ira) {
         I.options.ira.forEach(function (o) {
-          var owner = I.people.find(function (p) { return p.name === o.owner; }) || I.people[0];
+          var owner = findPerson(I, o.owner);
           var amt = (o.annual || TAX.iraLimit) * owner._work / 12;
           rec.contrib.roth += amt; rec.employeeContrib += amt;
         });
@@ -274,7 +284,7 @@
     var owners = I.people.map(function (p) { return { p: p, rmdAge: rmdAgeFor(p) }; });
     var tradOwnerShare = (function () { // share of traditional balances by owner (for RMD age); default all to first person
       var s = I.people.map(function () { return 0; }), tot = 0;
-      I.accounts.forEach(function (a) { if (a.type === "traditional") { var k = Math.max(0, I.people.findIndex(function (p) { return p.name === a.owner; })); s[k] += a.total; tot += a.total; } });
+      I.accounts.forEach(function (a) { if (a.type === "traditional") { var k = Math.max(0, I.people.indexOf(findPerson(I, a.owner))); s[k] += a.total; tot += a.total; } });
       return s.map(function (x) { return tot > 0 ? x / tot : (s.length ? 1 / s.length : 0); });
     })();
 
@@ -455,7 +465,7 @@
     var out = [], w0 = plan.years[0], yr1 = plan.years[Math.min(1, plan.years.length - 1)];
     I.contributions.forEach(function (c) {
       if (c.employeePct != null && c.matchTiers && c.employeePct < maxMatchPct(c.matchTiers)) {
-        var owner = I.people.find(function (p) { return p.name === c.owner; }) || I.people[0];
+        var owner = findPerson(I, c.owner);
         var dp = maxMatchPct(c.matchTiers) - c.employeePct, dm = matchRate(maxMatchPct(c.matchTiers), c.matchTiers) - matchRate(c.employeePct, c.matchTiers);
         out.push({ id: "match", title: "Capture the full employer match", detail: "Raise " + owner.name + "'s 401(k) deferral from " + Math.round(c.employeePct * 100) + "% to " + Math.round(maxMatchPct(c.matchTiers) * 100) + "%.",
           householdMonthly: dp * owner.salary / 12, employerMonthly: dm * owner.salary / 12, nextStep: c.nextStep || "Update the deferral election with the plan provider before the next payroll." });
