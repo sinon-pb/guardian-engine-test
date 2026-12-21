@@ -1,5 +1,5 @@
 /*!
- * Guardian Retirement Engine v1.0.2
+ * Guardian Retirement Engine v1.0.3
  * Deterministic + Monte Carlo retirement model and Guardian-branded report renderer.
  * Usage in a page:
  *   <div id="guardian-report"></div>
@@ -11,7 +11,7 @@
 (function (root) {
   "use strict";
 
-  var VERSION = "1.0.2";
+  var VERSION = "1.0.3";
 
   // ---------- Default assumptions (overridable via inputs.assumptions) ----------
   var DEFAULTS = {
@@ -120,6 +120,22 @@
     I.loans.forEach(function (l) { if (l.includedInBudget == null) l.includedInBudget = true; if (l.monthlyPayment <= l.balance * l.rate / 12) errors.push(l.name + ": payment does not cover interest."); });
     I.dependents = I.dependents || [];
     I.unusedBenefits = I.unusedBenefits || [];
+    // Guard 1: loan payments belong in loans, not endingItems (avoids counting them twice)
+    var loanWords = I.loans.map(function (l) { return String(l.name || "").toLowerCase().split(" ")[0]; });
+    I.budget.endingItems = I.budget.endingItems.filter(function (e) {
+      var n = String(e.name || "").toLowerCase();
+      var dup = /loan|mortgage/.test(n) || loanWords.some(function (w) { return w && n.indexOf(w) >= 0; }) ||
+        I.loans.some(function (l) { return Math.abs((+e.annual || 0) - l.monthlyPayment * 12) < 1; });
+      if (dup) warnings.push("Ending item \"" + e.name + "\" is modeled through the loan schedule, so it was not counted again.");
+      return !dup;
+    });
+    // Guard 2: only cash reimbursements count as unused benefits (not tax savings, payroll elections or employer-directed money)
+    var skipped = [];
+    I.unusedBenefits = I.unusedBenefits.filter(function (u) {
+      var bad = /fsa|hsa|espp|stock|commuter|transit|parking|charit|professional|development|tuition|401|match|dependent care/i.test(String(u.name || ""));
+      if (bad) skipped.push(u.name); return !bad;
+    });
+    if (skipped.length) warnings.push("Not counted as household savings: " + skipped.join(", ") + " (tax-advantaged elections or employer-directed benefits).");
     I.options = I.options || {};
     I.emergencyFund = +I.emergencyFund || 0;
     var v = ym(I.valuationDate || "2026-01-01");
